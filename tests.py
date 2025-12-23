@@ -184,6 +184,50 @@ class TestLR1(unittest.TestCase):
         g.add_rule("B", ["c"])
         with self.assertRaises(GrammarException):
             self.parser.fit(g)
+    
+    def test_18_first_set_lookahead_leak(self):
+        """
+        Тест на "протекание" lookahead.
+        S -> X Y Z
+        S -> x z
+        X -> x
+        Y -> y (НЕ nullable!)
+        Z -> z
+        Если при расчете FIRST(Y Z) для lookahead X мы ошибочно добавим FIRST(Z)={z}
+        из-за того, что не проверили nullable(Y), то lookahead для X будет {y, z}.
+        Тогда в состоянии после чтения 'x':
+          1. Reduce X -> x (на lookahead z)
+          2. Shift z (из правила S -> x z)
+        Возникнет ложный Shift/Reduce конфликт на 'z'.
+        При корректной реализации FIRST(Y Z) = {y}, конфликта не будет.
+        """
+        g = Grammar({"S", "X", "Y", "Z"}, {"x", "y", "z"}, "S")
+        g.add_rule("S", ["X", "Y", "Z"])
+        g.add_rule("S", ["x", "z"])
+        g.add_rule("X", ["x"])
+        g.add_rule("Y", ["y"])
+        g.add_rule("Z", ["z"])
+        
+        yes = ["xz", "xyz"]
+        self._build_and_test(g, yes, [])
+
+    def test_19_first_set_nullable_passthrough(self):
+        """
+        Тест на корректный проход сквозь nullable.
+        S -> A B
+        A -> epsilon
+        B -> b
+        Lookahead для A -> epsilon должен быть FIRST(B) = {b}.
+        Если nullable не работает, lookahead будет пуст (или ошибочен), и парсер не сможет свернуть A перед 'b'.
+        """
+        g = Grammar({"S", "A", "B"}, {"b"}, "S")
+        g.add_rule("S", ["A", "B"])
+        g.add_rule("A", [])
+        g.add_rule("B", ["b"])
+        
+        yes = ["b"]
+        no = ["", "bb"]
+        self._build_and_test(g, yes, no)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

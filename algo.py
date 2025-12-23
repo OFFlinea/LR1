@@ -20,9 +20,6 @@ class Grammar:
         self.rules[left].append(right)
 
 class LR1Item:
-    """
-    Ситуация LR(1): [A -> alpha . beta, lookahead]
-    """
     __slots__ = ('head', 'body', 'dot', 'lookahead', '_hash')
 
     def __init__(self, head: str, body: tuple, dot: int, lookahead: str):
@@ -63,6 +60,7 @@ class LR1Parser:
         self.action_table = {}
         self.goto_table = {}
         self.first_sets = defaultdict(set)
+        self.nullable = set()
         self.augmented_start = "S'"
         self.end_marker = "$"
 
@@ -71,8 +69,8 @@ class LR1Parser:
             raise GrammarException(f"Start symbol '{grammar.start_symbol}' invalid")
         
         self.grammar = grammar
-        terminals_ext = self.grammar.terminals | {self.end_marker}
         
+        self._compute_nullable()
         self._compute_first_sets()
 
         start_rule_body = (self.grammar.start_symbol,)
@@ -126,7 +124,6 @@ class LR1Parser:
         
         input_tokens = list(word) + [self.end_marker]
         index = 0
-        
         stack = [0]
         
         while True:
@@ -160,7 +157,6 @@ class LR1Parser:
             elif act_type == 'accept':
                 return True
 
-
     def _add_action(self, state, symbol, action):
         key = (state, symbol)
         if key in self.action_table:
@@ -173,27 +169,15 @@ class LR1Parser:
         self.action_table[key] = action
 
     def _closure(self, items: Set[LR1Item]) -> frozenset:
-        """
-        Строит замыкание множества ситуаций.
-        J = I
-        repeat
-            for each item [A -> alpha . B beta, a] in J
-                for each rule B -> gamma in G
-                    for each b in FIRST(beta a)
-                        add [B -> . gamma, b] to J
-        until no more items added
-        """
         closure_set = set(items)
         queue = deque(items)
         
         while queue:
             item = queue.popleft()
-            
             B = item.next_symbol()
             
             if B and B in self.grammar.non_terminals:
                 beta = item.rest_after_next()
-                
                 suffix = list(beta) + [item.lookahead]
                 
                 lookaheads = self._get_first_of_sequence(suffix)
@@ -208,60 +192,72 @@ class LR1Parser:
                             
         return frozenset(closure_set)
 
+    def _compute_nullable(self):
+        """
+        Вычисляет множество Nullable нетерминалов (тех, что могут породить пустую строку).
+        """
+        self.nullable = set()
+        changed = True
+        while changed:
+            changed = False
+            for head, bodies in self.grammar.rules.items():
+                if head in self.nullable:
+                    continue
+                for body in bodies:
+                    is_body_nullable = True
+                    for sym in body:
+                        if sym in self.grammar.terminals or sym == self.end_marker:
+                            is_body_nullable = False
+                            break
+                        if sym not in self.nullable:
+                            is_body_nullable = False
+                            break
+                    
+                    if is_body_nullable:
+                        self.nullable.add(head)
+                        changed = True
+                        break
+
     def _compute_first_sets(self):
-        first = self.first_sets
+        """
+        Вычисляет множества FIRST для всех символов.
+        Использует уже вычисленный self.nullable.
+        """
+        self.first_sets = defaultdict(set)
         for t in self.grammar.terminals:
-            first[t].add(t)
-        first[self.end_marker].add(self.end_marker)
-        
+            self.first_sets[t].add(t)
+        self.first_sets[self.end_marker].add(self.end_marker)
+
         changed = True
         while changed:
             changed = False
             for head, bodies in self.grammar.rules.items():
                 for body in bodies:
-                    
-                    calc_first = self._get_first_of_sequence(body)
-                    
-                    if not calc_first.issubset(first[head]):
-                        first[head].update(calc_first)
-                        changed = True
+                    for sym in body:
+                        current_first = self.first_sets[sym]
+                        len_before = len(self.first_sets[head])
+                        
+                        self.first_sets[head].update(current_first)
+                        
+                        if len(self.first_sets[head]) > len_before:
+                            changed = True
+                        
+                        if sym in self.grammar.terminals or sym == self.end_marker:
+                            break
+                        if sym not in self.nullable:
+                            break
 
     def _get_first_of_sequence(self, sequence) -> Set[str]:
+        """
+        Вычисляет FIRST для цепочки символов X1 X2 ... Xk
+        Использует self.first_sets и self.nullable
+        """
         result = set()
-        all_nullable = True
-        
         for sym in sequence:
-            f_sym = self.first_sets[sym]
+            result.update(self.first_sets[sym])
             
-            is_sym_nullable = self._is_nullable(sym)
-            
-            result.update(f_sym)
-            if not is_sym_nullable:
-                all_nullable = False
+            if sym in self.grammar.terminals or sym == self.end_marker:
                 break
-        
+            if sym not in self.nullable:
+                break
         return result
-
-    def _is_nullable(self, sym):
-        if sym in self.grammar.terminals or sym == self.end_marker:
-            return False
-        if not hasattr(self, '_nullable_cache'):
-            self._precompute_nullable()
-        return sym in self._nullable_cache
-
-    def _precompute_nullable(self):
-        self._nullable_cache = set()
-        changed = True
-        while changed:
-            changed = False
-            for head, bodies in self.grammar.rules.items():
-                if head in self._nullable_cache: continue
-                for body in bodies:
-                    if len(body) == 0:
-                        self._nullable_cache.add(head)
-                        changed = True
-                        break
-                    if all(s in self._nullable_cache for s in body):
-                        self._nullable_cache.add(head)
-                        changed = True
-                        break
